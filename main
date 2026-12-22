@@ -3,28 +3,20 @@ import logging
 import os
 import re
 import aiohttp
-from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.network.connection import ConnectionTcpAbridged
-
-load_dotenv()
 
 logging.basicConfig(
     format='[%(levelname) 5s/%(asctime)s] %(name)s: %(message)s',
     level=logging.WARNING
 )
 
-# Чтение переменных окружения
-API_ID = os.getenv('API_ID')
-API_HASH = os.getenv('API_HASH')
-BOT_TOKEN = os.getenv('BOT_TOKEN')
-SESSION_STRING = os.getenv('SESSION_STRING')
-
-if not all([API_ID, API_HASH, BOT_TOKEN, SESSION_STRING]):
-    raise ValueError("ОШИБКА: Проверьте переменные окружения (API_ID, API_HASH, BOT_TOKEN, SESSION_STRING)!")
-
-API_ID = int(API_ID)
+# Учетные данные Telegram API и сессии
+API_ID = 24781781
+API_HASH = '139a3921fcaad5a92579f03ade0111c5'
+BOT_TOKEN = '5946030161:AAFIfAvSnmgoYmurU304kSKK7cChR5cFdFg'
+SESSION_STRING = '1ApWapzMBu4ax_pX8JbXJxnyjaG2isqJeohV1JRtqvriUX8kdz8y2_fbRvUfp6Guk5VW0gD7UB40fN6RNTgEPcyk36Tuh_CefAgXWb5cIJZ0CZa4jKz5iqI2zjK-RIq1Q1YPoCZJrVc5RC1OvfC5vTml7JBqsy-QUa5sRiIHcLgUD2_2CJPR3XYnejEl_pUcCCeP1OnKBgX2FJecCEaIEUC0AS2uzL3kjsop-oZc29-pF2KCTJKNGmNRo5ykpPmK4bMRrBootU1uVo1h3GsvK9SnWrV8Hf8E4MHi2hju-RgcmraGqLd88YnMihdV3txscNXrO9WJwrzjuMGujrjMI56fdhj-XyaU='
 
 SOURCE_CHANNEL = '@Kazan_BPLA_716'
 TARGET_CHANNEL = '@Radat21'
@@ -35,7 +27,7 @@ ALERT_KEYWORDS = [
     'обнаружен', 'обнаружени', 'замечен', 'наблюдает', 'направлени', 'курс на',
     'борт', 'спокойно', 'номер', 'позывн', 'цель', 'объект',
     'бпла', 'дрон', 'беспилотник', 'шахед', 'геран', 'ракета',
-    'тревог', 'сирен', 'опасност', 'атака', 'взрыв', 'пво', 'отбой', 'прилет', 'сбит' 'внимани'
+    'тревог', 'сирен', 'опасност', 'атака', 'взрыв', 'пво', 'отбой', 'прилет', 'сбит', 'внимани'
 ]
 
 ALLOWED_REGIONS = [
@@ -61,8 +53,8 @@ JUNK_PHRASES = [
     r'ссылка в описании', r'источник:', r'читать далее', r'подробнее тут'
 ]
 
-# Авторизация по сохраненной строке сессии без запроса телефона
-client = TelegramClient(
+# Клиент юзербота для мониторинга каналов
+user_client = TelegramClient(
     StringSession(SESSION_STRING),
     API_ID,
     API_HASH,
@@ -72,6 +64,18 @@ client = TelegramClient(
     auto_reconnect=True,
     timeout=20
 )
+
+# Клиент официального бота для ответов пользователям
+bot_client = TelegramClient(
+    'bot_session',
+    API_ID,
+    API_HASH
+)
+
+# Обработчик /start: срабатывает ТОЛЬКО у самого бота и ТОЛЬКО в личных сообщениях
+@bot_client.on(events.NewMessage(pattern=r'(?i)^/?старт$|^/start$', func=lambda e: e.is_private))
+async def bot_ping_handler(event):
+    await event.reply("✅ На связи! Бот работает и отслеживает канал.")
 
 def clean_and_check(text: str) -> str | None:
     if not text:
@@ -104,12 +108,15 @@ async def send_via_bot(text: str, media_path: str = None, is_video: bool = False
             method = "sendVideo" if is_video else "sendPhoto"
             field_name = "video" if is_video else "photo"
             url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+            
             data = aiohttp.FormData()
             data.add_field("chat_id", TARGET_CHANNEL)
             data.add_field("caption", final_text)
             data.add_field("parse_mode", "HTML")
-            data.add_field(field_name, open(media_path, "rb"))
-            await session.post(url, data=data)
+            
+            with open(media_path, "rb") as media_file:
+                data.add_field(field_name, media_file.read(), filename=os.path.basename(media_path))
+                await session.post(url, data=data)
         else:
             url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
             payload = {
@@ -120,8 +127,9 @@ async def send_via_bot(text: str, media_path: str = None, is_video: bool = False
             }
             await session.post(url, json=payload)
 
-@client.on(events.NewMessage(chats=SOURCE_CHANNEL))
-async def handler(event):
+# Юзербот слушает исходный канал
+@user_client.on(events.NewMessage(chats=SOURCE_CHANNEL))
+async def channel_handler(event):
     raw_text = event.message.message or ""
     cleaned = clean_and_check(raw_text)
     if cleaned:
@@ -138,9 +146,18 @@ async def handler(event):
                 os.remove(media_path)
 
 async def main():
-    await client.start()
-    print("Бот успешно запущен на сервере и начал мониторинг!")
-    await client.run_until_disconnected()
+    # Запуск юзербота по строке сессии
+    await user_client.start()
+    # Запуск бота по токену
+    await bot_client.start(bot_token=BOT_TOKEN)
+    
+    print("Юзербот и Telegram-бот успешно запущены и работают!")
+    
+    # Работаем параллельно до завершения
+    await asyncio.gather(
+        user_client.run_until_disconnected(),
+        bot_client.run_until_disconnected()
+    )
 
 if __name__ == '__main__':
     asyncio.run(main())
